@@ -6,8 +6,8 @@
 
 需要先在浏览器安装 [Tampermonkey](https://www.tampermonkey.net/) 等用户脚本管理器，打开以下链接即可直接安装并支持自动更新：
 
-- **jsDelivr CDN（推荐）**：`https://cdn.jsdelivr.net/gh/Clementine33/preen-helper@release/preen-helper.user.js`
-- **GitHub Raw（备用）**：`https://raw.githubusercontent.com/Clementine33/preen-helper/release/preen-helper.user.js`
+- **jsDelivr CDN（推荐）**：[Mirror](https://cdn.jsdelivr.net/gh/Clementine33/preen-helper@release/preen-helper.user.js)
+- **GitHub Raw（备用）**：[Raw](https://raw.githubusercontent.com/Clementine33/preen-helper/release/preen-helper.user.js)
 
 ## 核心功能
 
@@ -21,28 +21,13 @@
   - 支持在面板 `RJ 快查` 页签手动输入 RJ 号联动查询 Preen 与 DLsite
 - **油猴菜单**：支持通过 Tampermonkey 扩展菜单“打开设置”快速配置 Preen 地址、Bearer Token 与默认镜像站（镜像站间搜索依赖对应域名下已登录的 Cookie）。
 
-## 本地开发与构建
+## 鸣谢
 
-项目通过 `mise.toml` 固定 Node.js（26）与 pnpm（`12.29.0`），首次检出可执行 `mise trust && mise install`：
+本项目的部分思路与交互设计参考了以下优秀脚本，感谢原作者的分享：
 
-```bash
-pnpm install
-pnpm dev
-pnpm lint && pnpm build
-```
+- [IceFoxy062/VoiceLinks-Extend](https://github.com/IceFoxy062/VoiceLinks-Extend) — 参考了其 RJ 编号识别、作品悬浮预览与多站联动交互设计
+- [nideii / DLSite page search](https://gist.github.com/nideii/e28876549ac60a0d1cb3693e4cadcf88) — 参考了其 DLsite 作品页搜索联动思路
 
-构建产物位于 `dist/preen-helper.user.js` 与 `dist/preen-helper.meta.js`，可直接导入 Tampermonkey 安装使用。
+## 开源协议
 
-## 发布版本
-
-推送 `v*` 标签后会自动触发 [.github/workflows/release.yml](.github/workflows/release.yml) 构建脚本、更新 `release` 分支、刷新 jsDelivr 缓存并创建 GitHub Release：
-
-```bash
-pnpm version <x.y.z> && git push origin main --follow-tags
-```
-
-## 相关文档
-
-- [AGENTS.md](AGENTS.md) — 开发规范、工作流与约束清单
-- [GLOSSARY.md](GLOSSARY.md) — 领域词汇表
-- [docs/architecture.md](docs/architecture.md) — 子系统接口、缓存策略与站点适配说明
+本项目基于 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 协议开源。

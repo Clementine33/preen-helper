@@ -39,4 +39,5 @@
 ## Shadow DOM, fonts & UI mechanics (`src/main.ts`, `src/components/`, `src/styles/dock.css`)
 - **Shadow DOM `@font-face` gotcha**: Chromium ignores `@font-face` declared only inside Shadow DOM stylesheets; `main.ts` injects the `WenQuanYi Bitmap Song 16px` stylesheet `<link>` into `document.head` alongside `@import` in `dock.css`.
 - **Viewport clamping (`PreviewCard.vue`)**: `ResizeObserver` measures real rendered height to clamp within viewport bounds with `maxHeight` overflow scroll.
-- **Dock navigation**: `GM_registerMenuCommand('打开设置', ...)` invokes `BubbleDock.openSettings()` via `defineExpose`; Dock defaults to Tab `01` on DLsite and Tab `02` on Mirror Sites.
+- **Dock navigation**: `src/main.ts` registers `GM_registerMenuCommand('打开设置', ...)` synchronously at startup (`document-end`, `@noframes`) and delegates via `App` / `BubbleDock` `defineExpose` `openSettings()` (re-mounting Shadow DOM if removed); Dock defaults to Tab `01` on DLsite and Tab `02` on Mirror Sites.
+- **Dev server `$` client & update URLs (`vite.config.ts`)**: `preen:monkey-dev-client` redirects `$` to a non-cached virtual module with dynamic `__monkeyWindow-*` fallback in `serve` mode to avoid Vite 8's `immutable` cache poisoning `GM_*` APIs after userscript header edits, and restricts `@updateURL`/`@downloadURL` to `build` mode.

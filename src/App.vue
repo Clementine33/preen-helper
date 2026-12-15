@@ -3,7 +3,7 @@ import type { SiteContext } from './core/rj';
 import type { AsmrProbeResult } from './services/asmr';
 import type { DlsiteSearchTarget, ResolvedWorkPreview } from './services/dlsite';
 import type { PreenProbeResult } from './services/preen';
-import { GM_openInTab, GM_registerMenuCommand, GM_setClipboard } from '$';
+import { GM_openInTab, GM_setClipboard } from '$';
 import { onMounted, onUnmounted, ref } from 'vue';
 import BubbleDock from './components/BubbleDock.vue';
 import PreviewCard from './components/PreviewCard.vue';
@@ -293,12 +293,6 @@ onMounted(() => {
   const ctx = detectSiteContext();
   siteContext.value = ctx;
 
-  if (ctx !== 'other') {
-    GM_registerMenuCommand('打开设置', () => {
-      bubbleDockRef.value?.openSettings();
-    });
-  }
-
   if (ctx === 'dlsite-work') {
     injectDlsiteUserSelectUnlock();
     cleanups.push(startDlsiteTitleReplacer());
@@ -328,6 +322,12 @@ onUnmounted(() => {
   if (leaveTimer !== null)
     window.clearTimeout(leaveTimer);
 });
+
+function openSettings() {
+  bubbleDockRef.value?.openSettings();
+}
+
+defineExpose({ openSettings });
 </script>
 
 <template>
