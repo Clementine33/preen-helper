@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: jdx/mise-action@v5
+
+      - name: Validate tag and sync package version
+        id: meta
+        env:
+          RAW_TAG: ${{ github.ref_name }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+
+          const rawTag = process.env.RAW_TAG ?? '';
+          assert(
+            /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(rawTag),
+            `Invalid release tag "${rawTag}": expected v<semver>`,
+          );
+          const version = rawTag.slice(1);
+          const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+          pkg.version = version;
+          writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
+          NODE
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint and build
+        run: pnpm lint && pnpm build
+
+      - name: Publish artifacts to release branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RAW_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          remote_url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+
+          if git ls-remote --exit-code --heads "$remote_url" release >/dev/null 2>&1; then
+            git clone --depth 1 --branch release "$remote_url" "$tmp_dir"
+          else
+            git init -b release "$tmp_dir"
+            git -C "$tmp_dir" remote add origin "$remote_url"
+          fi
+
+          cp dist/preen-helper.user.js dist/preen-helper.meta.js "$tmp_dir/"
+          git -C "$tmp_dir" config user.name "github-actions[bot]"
+          git -C "$tmp_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$tmp_dir" add preen-helper.user.js preen-helper.meta.js
+
+          if ! git -C "$tmp_dir" diff --cached --quiet; then
+            git -C "$tmp_dir" commit -m "release: ${RAW_TAG}"
+            git -C "$tmp_dir" push -u origin release
+          fi
+
+      - name: Purge jsDelivr cache
+        run: |
+          curl -fsSL "https://purge.jsdelivr.net/gh/${{ github.repository }}@release/preen-helper.meta.js" || true
+          curl -fsSL "https://purge.jsdelivr.net/gh/${{ github.repository }}@release/preen-helper.user.js" || true
+
+      - name: Attach assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RAW_TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          if gh release view "$RAW_TAG" >/dev/null 2>&1; then
+            gh release upload "$RAW_TAG" dist/preen-helper.user.js dist/preen-helper.meta.js --clobber
+          else
+            flags=()
+            if [[ "$VERSION" == *-* ]]; then
+              flags=(--prerelease)
+            fi
+            gh release create "$RAW_TAG" dist/preen-helper.user.js dist/preen-helper.meta.js \
+              --verify-tag \
+              --title "Preen Helper ${RAW_TAG}" \
+              "${flags[@]}" \
+              --generate-notes
+          fi
