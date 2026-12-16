@@ -1,6 +1,6 @@
 import { isValidRj, toCanonicalRj } from '../core/rj';
 import { getNormalizedBaseUrl, settings } from '../core/settings';
-import { gmGetJson } from './http';
+import { gmGetJson, HttpError } from './http';
 
 export type PreenStatus = 'held' | 'chain-held' | 'uncollected' | 'offline';
 
@@ -62,6 +62,9 @@ let librariesCache: {
 } | null = null;
 let librariesInFlight: Promise<Map<string, string>> | null = null;
 let librariesInFlightKey = '';
+
+// Base URL + token that failed to connect; its lookups are skipped until a page reload or a successful health check.
+let offlineKey: string | null = null;
 
 function buildLibrariesCacheKey(): string {
   return `${getNormalizedBaseUrl()}|${settings.preenToken.trim()}`;
@@ -173,6 +176,8 @@ export async function checkPreenHealth(): Promise<{
         skipQueue: true,
       },
     );
+    if (data?.ok)
+      offlineKey = null;
     return data ?? { ok: false, error: '空响应' };
   }
   catch (err) {
@@ -189,6 +194,19 @@ export async function checkPreenHealth(): Promise<{
 export async function probePreenWork(rawRj: string): Promise<PreenProbeResult> {
   const canonicalRj = toCanonicalRj(rawRj);
   const baseUrl = getNormalizedBaseUrl();
+  const connectionKey = buildLibrariesCacheKey();
+  const offlineResult: PreenProbeResult = {
+    status: 'offline',
+    canonicalRj,
+    exactWork: null,
+    chainHeldRj: null,
+    chainWorks: [],
+    rating: null,
+    favorite: false,
+    listeningState: null,
+  };
+  if (offlineKey === connectionKey)
+    return offlineResult;
 
   try {
     const { data } = await gmGetJson<{ works: PreenWorkSummary[], total: number }>(
@@ -249,17 +267,11 @@ export async function probePreenWork(rawRj: string): Promise<PreenProbeResult> {
       listeningState: exact?.listening?.state ?? null,
     };
   }
-  catch {
-    return {
-      status: 'offline',
-      canonicalRj,
-      exactWork: null,
-      chainHeldRj: null,
-      chainWorks: [],
-      rating: null,
-      favorite: false,
-      listeningState: null,
-    };
+  catch (err) {
+    // Status 0 = refused or timed out; HTTP errors mean Preen is reachable, so keep retrying those.
+    if (err instanceof HttpError && err.status === 0)
+      offlineKey = connectionKey;
+    return offlineResult;
   }
 }
 
@@ -321,18 +333,18 @@ export async function probePreenRelatedEditions(
   };
 }
 
-export interface PreenDlsiteProxyDto {
-  title?: string
-  circle?: string
-  release_date?: string
-  cover_url?: string
-  voice_actors?: string[]
-  tags?: string[]
+export interface PreenDlsiteProxyDto extends Pick<PreenWorkDetail, 'language' | 'relation' | 'edition_tree'> {
+  title: string
+  circle: string | null
+  release_date: string | null
+  cover_url: string | null
+  voice_actors: Array<{ name: string }>
+  source_tags: Array<{ name: string }>
 }
 
 /**
- * L2 lookup: future-ready Preen proxy endpoint for uncollected works.
- * Silently returns null if Preen does not yet expose /api/v1/dlsite/{rj}.
+ * L2 lookup: Preen's Source Preview of a DLsite number.
+ * Returns null on any failure, including older Preen versions without the route.
  */
 export async function fetchPreenDlsiteProxy(
   rawRj: string,
@@ -345,6 +357,8 @@ export async function fetchPreenDlsiteProxy(
       {
         headers: buildAuthHeaders(),
         timeoutMs: 6000,
+        // Preen may take 5s and limits its own fetches; don't hold a shared slot that long.
+        skipQueue: true,
       },
     );
     return data;
@@ -372,7 +386,7 @@ export interface PreenEditionSlot {
 
 export interface PreenWorkDetail extends PreenWorkSummary {
   relation?: {
-    role?: string
+    role?: string | null
     original_rj?: string | null
     parent_rj?: string | null
   }

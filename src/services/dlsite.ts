@@ -1,4 +1,4 @@
-import type { PreenProbeResult } from './preen';
+import type { PreenProbeResult, PreenWorkDetail } from './preen';
 import { PersistentLruCache } from '../core/cache';
 import { isValidRj, toCanonicalRj, toRequestCode } from '../core/rj';
 import { getNormalizedBaseUrl } from '../core/settings';
@@ -513,7 +513,7 @@ function applyPreenStatusToChain(
 }
 
 function buildChainFromPreenDetail(
-  detail: Awaited<ReturnType<typeof fetchPreenWorkDetail>>,
+  detail: Pick<PreenWorkDetail, 'language' | 'relation' | 'relation_nodes' | 'edition_tree' | 'copy_count'> | null,
   selfCanonicalRj: string,
   preen: PreenProbeResult,
 ): WorkChainNode[] {
@@ -581,9 +581,64 @@ function buildChainFromPreenDetail(
 }
 
 /**
+ * L2 + L3 for a work without local metadata: Preen's Source Preview, else DLsite directly.
+ * The returned `preen` also counts holdings found through the work's other editions.
+ */
+export async function resolveUncollectedPreview(
+  rawRj: string,
+  preen: PreenProbeResult,
+): Promise<ResolvedWorkPreview> {
+  const proxyDto = preen.status === 'offline'
+    ? null
+    : await fetchPreenDlsiteProxy(rawRj);
+
+  if (proxyDto?.title) {
+    const canonicalRj = toCanonicalRj(rawRj);
+    const treeNodes = (proxyDto.edition_tree ?? []).flatMap(s => [s.root, ...s.translations]);
+    const finalPreen = await probePreenRelatedEditions(
+      preen,
+      treeNodes.filter(n => n.held).map(n => n.rj),
+    );
+    return {
+      preen: finalPreen,
+      meta: {
+        rawRj,
+        canonicalRj,
+        title: proxyDto.title,
+        circle: proxyDto.circle || '—',
+        releaseDate: proxyDto.release_date || '—',
+        cvs: proxyDto.voice_actors.map(v => v.name),
+        tags: proxyDto.source_tags.map(t => t.name).slice(0, 8),
+        coverUrl: toDlsiteThumb360(proxyDto.cover_url ?? undefined),
+        chainNodes: buildChainFromPreenDetail(
+          {
+            ...proxyDto,
+            relation_nodes: treeNodes,
+            copy_count: preen.exactWork?.copy_count ?? 0,
+          },
+          canonicalRj,
+          finalPreen,
+        ),
+        source: 'preen-proxy',
+      },
+    };
+  }
+
+  const meta = await fetchDlsiteStatic(rawRj);
+  const finalPreen = await probePreenRelatedEditions(preen, meta.relatedRjs ?? []);
+  return {
+    preen: finalPreen,
+    meta: {
+      ...meta,
+      chainNodes: applyPreenStatusToChain(meta.chainNodes ?? [], finalPreen),
+    },
+  };
+}
+
+/**
  * Three-tier preview resolution:
  * 1. Preen live probe (/works?q={rj}) -> if collected with local metadata
- * 2. Preen uncollected proxy (/dlsite/{rj}, when backend exposes it)
+ * 2. Preen Source Preview (/dlsite/{rj}, when backend exposes it)
  * 3. DLsite single-endpoint product.json + persistent LRU cache
  */
 export async function resolveWorkPreview(rawRj: string): Promise<ResolvedWorkPreview> {
@@ -639,41 +694,7 @@ export async function resolveWorkPreview(rawRj: string): Promise<ResolvedWorkPre
     };
   }
 
-  // L2: Preen uncollected proxy (skips silently if 404/405/offline)
-  if (preen.status !== 'offline') {
-    const proxyDto = await fetchPreenDlsiteProxy(rawRj);
-    if (proxyDto && proxyDto.title) {
-      const libTargetRj = preen.status === 'held'
-        ? canonicalRj
-        : preen.status === 'chain-held'
-          ? preen.chainHeldRj
-          : null;
-      const libraryName = libTargetRj
-        ? await resolveWorkFirstLibraryName(libTargetRj)
-        : null;
-      return {
-        preen: { ...preen, libraryName },
-        meta: {
-          rawRj,
-          canonicalRj,
-          title: proxyDto.title,
-          circle: proxyDto.circle || '—',
-          releaseDate: proxyDto.release_date || '—',
-          cvs: proxyDto.voice_actors ?? [],
-          tags: (proxyDto.tags ?? []).slice(0, 8),
-          coverUrl: toDlsiteThumb360(proxyDto.cover_url),
-          source: 'preen-proxy',
-        },
-      };
-    }
-  }
-
-  // L3: Direct DLsite product.json fallback (+ edition chain fallback if Preen was uncollected)
-  const meta = await fetchDlsiteStatic(rawRj);
-  const finalPreen
-    = preen.status === 'uncollected' && meta.relatedRjs?.length
-      ? await probePreenRelatedEditions(preen, meta.relatedRjs)
-      : preen;
+  const { meta, preen: finalPreen } = await resolveUncollectedPreview(rawRj, preen);
   const libTargetRj = finalPreen.status === 'held'
     ? canonicalRj
     : finalPreen.status === 'chain-held'
@@ -682,12 +703,10 @@ export async function resolveWorkPreview(rawRj: string): Promise<ResolvedWorkPre
   const libraryName = libTargetRj
     ? await resolveWorkFirstLibraryName(libTargetRj)
     : null;
-  const resolvedPreen: PreenProbeResult = { ...finalPreen, libraryName };
-  const enrichedMeta: WorkPreviewMeta = {
-    ...meta,
-    chainNodes: applyPreenStatusToChain(meta.chainNodes ?? [], resolvedPreen),
+  return {
+    preen: { ...finalPreen, libraryName },
+    meta,
   };
-  return { preen: resolvedPreen, meta: enrichedMeta };
 }
 
 interface AjaxWorkEntry {

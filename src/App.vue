@@ -25,7 +25,7 @@ import { probeAsmrOne } from './services/asmr';
 import {
   buildDlsiteSearchTargets,
   fetchDlsiteEditionGroup,
-  fetchDlsiteStatic,
+  resolveUncollectedPreview,
   resolveWorkPreview,
 } from './services/dlsite';
 import {
@@ -63,10 +63,12 @@ function showToast(msg: string) {
 }
 
 function collectDomEditionRjs(): string[] {
-  const nodes = document.querySelectorAll<HTMLElement>('[data-product_id]');
+  const nodes = document.querySelectorAll<HTMLElement>(
+    '[data-product_id], [data-component="work-language-link"][data-work-no]',
+  );
   const list: string[] = [];
   for (const el of nodes) {
-    const id = el.dataset.product_id?.trim().toUpperCase();
+    const id = (el.dataset.product_id ?? el.dataset.workNo)?.trim().toUpperCase();
     if (id)
       list.push(id);
   }
@@ -151,14 +153,11 @@ async function probeCurrentDlsitePage() {
 
   if (pRes.status === 'uncollected') {
     const domRjs = collectDomEditionRjs();
-    const meta = await fetchDlsiteStatic(targetRj);
+    const { preen: chainPreen } = await resolveUncollectedPreview(targetRj, pRes);
     if (seq !== pageProbeSeq)
       return;
-    const combined = [
-      ...domRjs,
-      ...(meta.relatedRjs ?? []),
-    ];
-    const finalPreen = await probePreenRelatedEditions(pRes, combined);
+    // Page RJs catch circle-made Chinese editions, whose Japanese original DLsite's relations omit.
+    const finalPreen = await probePreenRelatedEditions(chainPreen, domRjs);
     if (seq !== pageProbeSeq)
       return;
     preenResult.value = finalPreen;
