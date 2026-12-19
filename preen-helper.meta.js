@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Preen Helper
 // @namespace    https://github.com/Clementine33/preen-helper
-// @version      0.1.0
+// @version      0.1.1
 // @author       Clementine33
 // @description  Bridge DLsite & South-Plus mirror sites with your local Preen doujin audio library
 // @license      GPL-3.0

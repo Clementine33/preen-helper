@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Preen Helper
 // @namespace    https://github.com/Clementine33/preen-helper
-// @version      0.1.0
+// @version      0.1.1
 // @author       Clementine33
 // @description  Bridge DLsite & South-Plus mirror sites with your local Preen doujin audio library
 // @license      GPL-3.0
@@ -338,6 +338,7 @@
 	var librariesCache = null;
 	var librariesInFlight = null;
 	var librariesInFlightKey = "";
+	var offlineKey = null;
 	function buildLibrariesCacheKey() {
 		return `${getNormalizedBaseUrl()}|${settings.preenToken.trim()}`;
 	}
@@ -405,6 +406,7 @@
 				timeoutMs: 4e3,
 				skipQueue: true
 			});
+			if (data?.ok) offlineKey = null;
 			return data ?? {
 				ok: false,
 				error: "空响应"
@@ -419,6 +421,18 @@
 	async function probePreenWork(rawRj) {
 		const canonicalRj = toCanonicalRj(rawRj);
 		const baseUrl = getNormalizedBaseUrl();
+		const connectionKey = buildLibrariesCacheKey();
+		const offlineResult = {
+			status: "offline",
+			canonicalRj,
+			exactWork: null,
+			chainHeldRj: null,
+			chainWorks: [],
+			rating: null,
+			favorite: false,
+			listeningState: null
+		};
+		if (offlineKey === connectionKey) return offlineResult;
 		try {
 			const { data } = await gmGetJson(`${baseUrl}/api/v1/works?q=${encodeURIComponent(canonicalRj)}&limit=20`, {
 				headers: buildAuthHeaders(),
@@ -468,17 +482,9 @@
 				favorite: exact?.favorite ?? false,
 				listeningState: exact?.listening?.state ?? null
 			};
-		} catch {
-			return {
-				status: "offline",
-				canonicalRj,
-				exactWork: null,
-				chainHeldRj: null,
-				chainWorks: [],
-				rating: null,
-				favorite: false,
-				listeningState: null
-			};
+		} catch (err) {
+			if (err instanceof HttpError && err.status === 0) offlineKey = connectionKey;
+			return offlineResult;
 		}
 	}
 	async function probePreenRelatedEditions(baseResult, relatedRjs) {
@@ -519,7 +525,8 @@
 		try {
 			const { data } = await gmGetJson(`${baseUrl}/api/v1/dlsite/${encodeURIComponent(canonicalRj)}`, {
 				headers: buildAuthHeaders(),
-				timeoutMs: 6e3
+				timeoutMs: 6e3,
+				skipQueue: true
 			});
 			return data;
 		} catch {
@@ -845,6 +852,42 @@
 		}
 		return applyPreenStatusToChain(Array.from(nodes.values()), preen);
 	}
+	async function resolveUncollectedPreview(rawRj, preen) {
+		const proxyDto = preen.status === "offline" ? null : await fetchPreenDlsiteProxy(rawRj);
+		if (proxyDto?.title) {
+			const canonicalRj = toCanonicalRj(rawRj);
+			const treeNodes = (proxyDto.edition_tree ?? []).flatMap((s) => [s.root, ...s.translations]);
+			const finalPreen = await probePreenRelatedEditions(preen, treeNodes.filter((n) => n.held).map((n) => n.rj));
+			return {
+				preen: finalPreen,
+				meta: {
+					rawRj,
+					canonicalRj,
+					title: proxyDto.title,
+					circle: proxyDto.circle || "—",
+					releaseDate: proxyDto.release_date || "—",
+					cvs: proxyDto.voice_actors.map((v) => v.name),
+					tags: proxyDto.source_tags.map((t) => t.name).slice(0, 8),
+					coverUrl: toDlsiteThumb360(proxyDto.cover_url ?? void 0),
+					chainNodes: buildChainFromPreenDetail({
+						...proxyDto,
+						relation_nodes: treeNodes,
+						copy_count: preen.exactWork?.copy_count ?? 0
+					}, canonicalRj, finalPreen),
+					source: "preen-proxy"
+				}
+			};
+		}
+		const meta = await fetchDlsiteStatic(rawRj);
+		const finalPreen = await probePreenRelatedEditions(preen, meta.relatedRjs ?? []);
+		return {
+			preen: finalPreen,
+			meta: {
+				...meta,
+				chainNodes: applyPreenStatusToChain(meta.chainNodes ?? [], finalPreen)
+			}
+		};
+	}
 	async function resolveWorkPreview(rawRj) {
 		const canonicalRj = toCanonicalRj(rawRj);
 		const preen = await probePreenWork(rawRj);
@@ -881,44 +924,15 @@
 				}
 			};
 		}
-		if (preen.status !== "offline") {
-			const proxyDto = await fetchPreenDlsiteProxy(rawRj);
-			if (proxyDto && proxyDto.title) {
-				const libTargetRj = preen.status === "held" ? canonicalRj : preen.status === "chain-held" ? preen.chainHeldRj : null;
-				const libraryName = libTargetRj ? await resolveWorkFirstLibraryName(libTargetRj) : null;
-				return {
-					preen: {
-						...preen,
-						libraryName
-					},
-					meta: {
-						rawRj,
-						canonicalRj,
-						title: proxyDto.title,
-						circle: proxyDto.circle || "—",
-						releaseDate: proxyDto.release_date || "—",
-						cvs: proxyDto.voice_actors ?? [],
-						tags: (proxyDto.tags ?? []).slice(0, 8),
-						coverUrl: toDlsiteThumb360(proxyDto.cover_url),
-						source: "preen-proxy"
-					}
-				};
-			}
-		}
-		const meta = await fetchDlsiteStatic(rawRj);
-		const finalPreen = preen.status === "uncollected" && meta.relatedRjs?.length ? await probePreenRelatedEditions(preen, meta.relatedRjs) : preen;
+		const { meta, preen: finalPreen } = await resolveUncollectedPreview(rawRj, preen);
 		const libTargetRj = finalPreen.status === "held" ? canonicalRj : finalPreen.status === "chain-held" ? finalPreen.chainHeldRj : null;
 		const libraryName = libTargetRj ? await resolveWorkFirstLibraryName(libTargetRj) : null;
-		const resolvedPreen = {
-			...finalPreen,
-			libraryName
-		};
 		return {
-			preen: resolvedPreen,
-			meta: {
-				...meta,
-				chainNodes: applyPreenStatusToChain(meta.chainNodes ?? [], resolvedPreen)
-			}
+			preen: {
+				...finalPreen,
+				libraryName
+			},
+			meta
 		};
 	}
 	var editionGroupCache = new Map();
@@ -1972,10 +1986,10 @@
 				}, 2e3);
 			}
 			function collectDomEditionRjs() {
-				const nodes = document.querySelectorAll("[data-product_id]");
+				const nodes = document.querySelectorAll("[data-product_id], [data-component=\"work-language-link\"][data-work-no]");
 				const list = [];
 				for (const el of nodes) {
-					const id = el.dataset.product_id?.trim().toUpperCase();
+					const id = (el.dataset.product_id ?? el.dataset.workNo)?.trim().toUpperCase();
 					if (id) list.push(id);
 				}
 				return list;
@@ -2030,9 +2044,9 @@
 				searchTargets.value = buildDlsiteSearchTargets(editionGroup, info.activeRj, info.pathRj, info.translationRj, collectDomTranslationRjs(info.pathRj));
 				if (pRes.status === "uncollected") {
 					const domRjs = collectDomEditionRjs();
-					const meta = await fetchDlsiteStatic(targetRj);
+					const { preen: chainPreen } = await resolveUncollectedPreview(targetRj, pRes);
 					if (seq !== pageProbeSeq) return;
-					const finalPreen = await probePreenRelatedEditions(pRes, [...domRjs, ...meta.relatedRjs ?? []]);
+					const finalPreen = await probePreenRelatedEditions(chainPreen, domRjs);
 					if (seq !== pageProbeSeq) return;
 					preenResult.value = finalPreen;
 				} else preenResult.value = pRes;
